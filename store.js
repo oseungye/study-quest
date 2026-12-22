@@ -68,7 +68,12 @@ const STORE = { docs: {}, me: null, mode: '', state: 'loading', onchange() {}, a
       } finally { busy = false; }
     };
     STORE.login = async c => {
-      code = c.trim().toUpperCase(); rev = -1;
+      // 코드는 숫자와 A~F 12글자: 띄어쓰기나 줄표가 달라도, O/I/L로 적어도 받아 줍니다.
+      const raw = c.normalize('NFKC').toUpperCase().replace(/[^\p{L}\p{N}]/gu, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+      if (raw.length !== 12) throw Error(`코드는 12글자예요. 지금은 ${raw.length}글자예요`);
+      const odd = raw.match(/[^0-9A-F]/u);
+      if (odd) throw Error(`코드에는 숫자와 A~F만 있어요. '${odd[0]}'를 확인해 주세요`);
+      code = raw.match(/.{4}/g).join('-'); rev = -1;
       await pull(true);
       try { localStorage.setItem('sq-code', code); } catch {}
     };
