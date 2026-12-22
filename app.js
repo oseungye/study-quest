@@ -1,0 +1,378 @@
+{
+  const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const h = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const int = (v, lo, hi, d = lo) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+  /* ── 날짜 ── */
+  const p2 = n => String(n).padStart(2, '0');
+  const ymd = d => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+  const day = s => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y || 2000, (m || 1) - 1, d || 1); };
+  const plus = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  const monday = d => plus(d, -((d.getDay() + 6) % 7));
+  const weekKey = s => ymd(monday(day(s)));
+  const weekName = d => { const t = plus(monday(d), 3); return `${t.getMonth() + 1}월 ${Math.ceil(t.getDate() / 7)}주차`; };
+  const today = () => ymd(new Date());
+  const dateName = s => { const d = day(s); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${'일월화수목금토'[d.getDay()]}요일`; };
+
+  /* ── 상수 ── */
+  const STAGES = [[0, '첫 깃털'], [10, 'Little Wing'], [30, 'Cloud Step'], [50, 'Sky Journey'], [100, 'Dream Wings'], [200, 'Beyond the Sky']];
+  const stageOf = n => STAGES.reduce((s, [k], i) => n >= k ? i : s, 0);
+  const CATS = { daily: ['DAILY QUEST', '하루에 한 번'], weekly: ['WEEKLY QUEST', '한 주에 한 번'], special: ['SPECIAL QUEST', '성취할 때마다'] };
+  const FIELDS = [['subject', '공부 과목', 1, 100], ['goal', '공부 목표', 1, 300], ['content', '공부 내용 및 분량', 3, 2000], ['review', '오답 및 복습', 2, 2000], ['reflection', '간단한 성찰', 2, 2000]];
+  const HUES = [258, 340, 205, 160, 22, 230, 300, 45, 182, 320, 140, 280, 5, 215, 60, 100];
+  const theme = hue => { const n = int(hue, 0, 360, 258); return `--a:hsl(${n} 42% 79%);--b:hsl(${n} 52% 89%);--c:hsl(${n} 55% 97%);--d:hsl(${n} 16% 42%);--l:hsl(${n} 14% 62%)`; };
+
+  /* ── 화면 상태 ── */
+  const S = { view: 'home', book: null, page: null, fresh: null, more: 1, cur: null, tab: 'members', aDate: today(), aMid: '', q: null, c: null };
+  const D = () => STORE.docs, me = () => STORE.me;
+  const list = (col, sort) => Object.entries(D()).filter(([p]) => p.startsWith(col + '/') && p.split('/').length === 2).map(([p, d]) => ({ ...d, id: p.slice(col.length + 1) })).sort(sort);
+  const byOrder = (a, b) => (a.order ?? 999) - (b.order ?? 999) || (a.id < b.id ? -1 : 1);
+
+  /* ── 계산: 날개는 항상 기록에서 다시 계산하므로 수정·삭제가 그대로 반영된다 ── */
+  let M; // {members, by, missions}
+  function compute() {
+    const missions = list('missions', byOrder), mById = Object.fromEntries(missions.map(m => [m.id, m]));
+    const members = list('members', byOrder).map((m, i) => {
+      const pf = (m.uid && D()['profiles/' + m.uid]) || D()['profiles/' + m.id];
+      const own = pf && (pf.at || 0) > (m.nameAt || 0) ? pf : null;
+      return { ...m, name: String(own?.name || m.name || '이름 없음').slice(0, 40), hue: own?.hue ?? m.hue ?? HUES[i % HUES.length], recs: [], total: 0, stickers: [] };
+    });
+    const by = Object.fromEntries(members.map(m => [m.id, m])), byKey = { ...by };
+    for (const m of members) if (m.uid) byKey[m.uid] = m;
+    for (const [path, d] of Object.entries(D())) {
+      const s = path.split('/');
+      const m = s[0] === 'logs' && s.length === 4 ? byKey[s[1]] : s[0] === 'adminlogs' ? by[d.mid] : null;
+      if (m) m.recs.push({ ...d, path, id: s.at(-1), at: Number(d.at) || 0, date: /^\d{4}-\d\d-\d\d$/.test(d.date) ? d.date : ymd(new Date(Number(d.at) || 0)) });
+    }
+    for (const m of members) {
+      m.recs.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+      const seen = new Set();
+      for (const r of m.recs) {
+        r.items = [];
+        if (r.kind === 'grant') r.items.push({ name: r.reason || '관리자 지급', n: int(r.n, 0, 100), cat: 'grant' });
+        else for (const q of Array.isArray(r.quests) ? r.quests.slice(0, 60) : []) {
+          const x = mById[q.id], cat = x?.cat || q.cat;
+          const key = cat === 'daily' ? q.id + r.date : cat === 'weekly' ? q.id + weekKey(r.date) : null;
+          const dup = key && seen.has(key); if (key) seen.add(key);
+          r.items.push({ id: q.id, name: x?.name || q.name || '미션', note: q.note, cat, n: dup ? 0 : int(q.w, 0, 20), dup });
+        }
+        r.wings = r.items.reduce((a, q) => a + q.n, 0);
+        for (const q of r.items) for (let i = 0; i < q.n; i++) m.stickers.push({ rec: r.id, name: q.name, date: r.date });
+      }
+      m.total = m.stickers.length;
+    }
+    M = { members, by, missions, active: members.filter(m => m.active !== false) };
+    if (STORE.mode === 'artifact' && me()) me().mid = members.find(m => m.uid === me().key)?.id || (me().admin ? members.find(m => m.admin)?.id : null);
+  }
+  const mine = () => me()?.mid ? M.by[me().mid] : null;
+  const isAdmin = () => !!me()?.admin;
+  const canEdit = mid => STORE.state === 'live' && !me()?.readonly && (isAdmin() || (me()?.mid && me().mid === mid));
+  const canEditRec = (m, r) => canEdit(m.id) && (isAdmin() || r.path.startsWith(`logs/${me().key}/`));
+  // 같은 날/같은 주에 이미 달성한 미션
+  const taken = (mid, x, date, except) => x.cat !== 'special' && (M.by[mid]?.recs || []).some(r => r.path !== except && r.items.some(q => q.id === x.id && !q.dup) && (x.cat === 'daily' ? r.date === date : weekKey(r.date) === weekKey(date)));
+
+  /* ── 공통 조각 ── */
+  const wingN = n => `<b class="wn">${n}</b>`;
+  const pill = m => `<span class="pill" style="${theme(m.hue)}">${h(m.name)}</span>`;
+  const picker = (sel, act) => `<div class="scroll chips" role="group" aria-label="멤버">${M.active.map(m => `<button data-act="${act}" data-id="${h(m.id)}" aria-pressed="${m.id === sel}" style="${theme(m.hue)}">${h(m.name)}</button>`).join('')}</div>`;
+  const recCard = (m, r, who) => `<article class="rec" style="${theme(m.hue)}">
+    <header>${who ? `<button class="name" data-act="book" data-id="${h(m.id)}">${h(m.name)}</button>` : ''}<time>${h(dateName(r.date))}</time>${r.subject ? `<span>${h(r.subject)}</span>` : ''}${r.wings ? `<span class="got">날개 ${r.wings}</span>` : ''}</header>
+    ${r.items.length ? `<ul class="quests">${r.items.map(q => `<li>${h(q.name)}${q.note ? `<em>${h(q.note)}</em>` : ''}${q.dup ? '<em>이미 적립된 미션</em>' : ''}</li>`).join('')}</ul>` : ''}
+    ${FIELDS.slice(1).filter(([k]) => r[k]).map(([k, l]) => `<p><b>${l}</b>${h(r[k])}</p>`).join('')}
+    ${canEditRec(m, r) ? `<div class="acts">${r.kind === 'grant' ? '' : `<button class="text" data-act="rec-edit" data-id="${h(r.path)}">수정</button>`}<button class="text" data-act="rec-del" data-id="${h(r.path)}">${r.kind === 'grant' ? '지급 취소' : '삭제'}</button></div>` : ''}</article>`;
+  const empty = (t, b = '') => `<div class="empty">${ghostSvg(1)}<p>${t}</p>${b}</div>`;
+
+  /* ── HOME ── */
+  function home() {
+    const now = new Date(), my = mine();
+    const notices = list('notices', (a, b) => (b.at || 0) - (a.at || 0));
+    const feed = M.active.flatMap(m => m.recs.filter(r => r.kind !== 'grant').map(r => [m, r])).sort((a, b) => b[1].at - a[1].at).slice(0, 9);
+    const all = M.active.reduce((a, m) => a + m.total, 0);
+    const mon = monday(now), who = my ? [my] : M.active;
+    const days = Array.from({ length: 7 }, (_, i) => { const d = plus(mon, i), k = ymd(d), rs = who.flatMap(m => m.recs.filter(r => r.date === k)), n = rs.reduce((a, r) => a + r.wings, 0);
+      const names = [...new Set(rs.map(r => r.subject).filter(Boolean))].slice(0, 2);
+      return `<li class="${k === today() ? 'now' : k > today() ? 'next' : ''}"><span>${'월화수목금토일'[i]}</span><b>${d.getDate()}</b><div>${names.map(x => `<em>${h(x)}</em>`).join('')}${n ? `<i aria-label="날개 ${n}개"><svg viewBox="8 28 104 46" aria-hidden="true"><use href="#s0" width="120" height="100"/></svg>${n}</i>` : ''}</div></li>`; }).join('');
+    const half = c => `<svg class="half ${c}" viewBox="-4 -4 54 48" aria-hidden="true"><use href="#right"/></svg>`, spark = '<svg class="spark" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 0V10M0 5H10"/></svg>';
+    return `<section class="hero"><div class="mist" aria-hidden="true">${half('l')}${half('r')}</div>${spark.repeat(4)}<div class="in">
+      <div class="title">${half('l')}<h1>STUDY QUEST</h1>${half('r')}</div><p class="slogan">Little steps, little wings.</p>
+      <div class="planner"><h2>${dateName(today())}</h2><p>${weekName(now)}${my ? '' : ', 모두의 기록'}</p><ol>${days}</ol>
+      <div class="go"><button class="main" data-act="go" data-id="quest">오늘 인증하기</button><button class="soft" data-act="book" data-id="${h(my?.id || M.active[0]?.id || '')}">${my ? '내 스티커북' : '스티커북 보기'}</button></div></div></div></section>
+    ${notices.length || isAdmin() ? `<section class="band notice"><div class="in"><h2>공지</h2><div>${notices.slice(0, 3).map(n => `<article><h3>${h(n.title)}</h3>${n.body ? `<p>${h(n.body)}</p>` : ''}<time>${h(dateName(ymd(new Date(Number(n.at) || 0))))}</time></article>`).join('') || '<p class="mute">등록된 공지가 없어요.</p>'}</div>${isAdmin() ? '<button class="soft" data-act="notice-new">공지 쓰기</button>' : ''}</div></section>` : ''}
+    <section class="band"><div class="in"><div class="head"><h2>모두의 날개</h2><p>함께 모은 날개 ${wingN(all)}개</p></div>
+      <div class="wall">${M.active.map(m => { const on = m.total % 10; return `<button class="tile" data-act="book" data-id="${h(m.id)}" style="${theme(m.hue)}">${wingSvg(stageOf(m.total))}<strong>${h(m.name)}</strong><span>${wingN(m.total)} ${STAGES[stageOf(m.total)][1]}</span><i class="meter" role="img" aria-label="이번 스티커판 10칸 중 ${on}칸"><i style="width:${on * 10}%"></i></i></button>`; }).join('')}</div></div></section>
+    <section class="band tint"><div class="in"><h2>최근 공부 인증</h2>${feed.length ? `<div class="feed">${feed.map(([m, r]) => recCard(m, r, 1)).join('')}</div>` : empty('첫 번째 인증을 기다리고 있어요.')}</div></section>`;
+  }
+
+  /* ── QUEST ── */
+  const blankQ = () => ({ mid: mine()?.id || (isAdmin() ? M.active[0]?.id : '') || '', date: today(), text: {}, picks: [], specials: [], path: null });
+  function quest() {
+    const q = S.q ||= blankQ(), my = M.by[q.mid];
+    if (!q.touched && !q.path) { if (!my) q.mid = blankQ().mid; q.date = today(); }
+    if (!canEdit(q.mid)) return `<section class="band"><div class="in">${gate()}${board()}</div></section>`;
+    const sum = q.picks.reduce((a, id) => a + wOf(id), 0) + q.specials.reduce((a, s) => a + wOf(s.id), 0);
+    return `<section class="band"><form class="in questform" id="qform" style="${theme(M.by[q.mid]?.hue)}">
+      <div class="write"><div class="head"><h1>${q.path ? '인증 수정' : '공부 인증'}</h1><p>필요한 칸만 적어도 돼요.</p></div>
+        <div class="two"><label>닉네임<select id="q-mid" data-q="mid" ${isAdmin() && !q.path ? '' : 'disabled'}>${M.active.map(m => `<option value="${h(m.id)}" ${m.id === q.mid ? 'selected' : ''}>${h(m.name)}</option>`).join('')}</select></label>
+        <label>날짜<input id="q-date" type="date" data-q="date" max="${today()}" value="${h(q.date)}" required></label></div>
+        ${FIELDS.map(([k, l, rows, max]) => `<label>${l}${rows > 1 ? `<textarea id="q-${k}" data-t="${k}" rows="${rows}" maxlength="${max}">${h(q.text[k])}</textarea>` : `<input id="q-${k}" data-t="${k}" maxlength="${max}" value="${h(q.text[k])}">`}</label>`).join('')}</div>
+      <div class="pick"><h2>달성한 미션</h2>${board(q)}
+        <div class="submit"><p>${sum ? `날개 ${wingN(sum)}개가 붙어요` : '미션을 고르면 날개가 붙어요'}</p>${q.path ? '<button type="button" class="soft" data-act="q-cancel">취소</button>' : ''}<button class="main" id="q-save">${q.path ? '수정 저장' : '인증하기'}</button></div></div></form></section>`;
+  }
+  const wOf = id => S.q.old?.[id] ?? int(M.missions.find(x => x.id === id)?.wings, 0, 20);
+  function board(q) {
+    return Object.entries(CATS).map(([cat, [title, sub]]) => { const xs = M.missions.filter(x => x.cat === cat && (x.active !== false || q?.picks.includes(x.id)));
+      return `<fieldset class="cat ${cat}"><legend>${title}<small>${sub}</small></legend>${xs.map(x => {
+        const w = `<span class="w">날개 ${q ? wOf(x.id) : int(x.wings, 0, 20)}</span>`;
+        if (!q) return `<div class="mission"><span>${h(x.name)}</span>${w}</div>`;
+        if (cat === 'special') return `<div class="mission sp"><span>${h(x.name)}</span>${w}<button type="button" class="add" data-act="sp-add" data-id="${h(x.id)}" aria-label="${h(x.name)} 기록 추가">추가</button>${q.specials.map((s, i) => s.id === x.id ? `<div class="note"><input id="sp-${i}" data-sp="${i}" maxlength="120" value="${h(s.note)}" placeholder="무엇을 해냈나요?" aria-label="${h(x.name)} 내용"><button type="button" class="text" data-act="sp-del" data-id="${i}">빼기</button></div>` : '').join('')}</div>`;
+        const t = taken(q.mid, x, q.date, q.path);
+        return `<label class="mission${t ? ' done' : ''}"><input type="checkbox" id="m-${h(x.id)}" data-pick="${h(x.id)}" ${t || q.picks.includes(x.id) ? 'checked' : ''} ${t ? 'disabled' : ''}><span>${h(x.name)}${t ? `<small>${cat === 'daily' ? '이 날' : '이번 주'} 적립 완료</small>` : ''}</span>${w}</label>`;
+      }).join('') || '<p class="mute">등록된 미션이 없어요.</p>'}</fieldset>`; }).join('');
+  }
+  async function saveQuest() {
+    const q = S.q, x = Object.fromEntries(M.missions.map(m => [m.id, m]));
+    if (!canEdit(q.mid)) return toast('본인의 기록만 저장할 수 있어요');
+    if (!/^\d{4}-\d\d-\d\d$/.test(q.date) || q.date > today()) return toast('날짜를 확인해 주세요');
+    const quests = [...q.picks.filter(id => x[id] && !taken(q.mid, x[id], q.date, q.path)).map(id => ({ id, cat: x[id].cat, name: x[id].name, w: wOf(id) })),
+      ...q.specials.filter(s => x[s.id]).map(s => ({ id: s.id, cat: 'special', name: x[s.id].name, w: wOf(s.id), ...(s.note?.trim() ? { note: s.note.trim() } : {}) }))];
+    const text = Object.fromEntries(FIELDS.map(([k]) => [k, (q.text[k] || '').trim()]).filter(e => e[1]));
+    if (!quests.length && !Object.keys(text).length) return toast('공부 내용을 적거나 미션을 골라 주세요');
+    const id = q.path ? q.path.split('/').pop() : newId(), own = q.mid === me().mid;
+    const path = q.path || (own && !(isAdmin() && STORE.mode === 'artifact' && !M.by[q.mid].uid) ? `logs/${me().key}/items/${id}` : `adminlogs/${id}`);
+    const before = M.by[q.mid].total, mid = q.mid;
+    const data = { mid, date: q.date, ...text, quests, at: q.path ? D()[q.path]?.at || Date.now() : Date.now() };
+    if (!await save([{ path, data }], q.path ? '수정했어요' : '')) return;
+    const edited = !!q.path; S.q = null;
+    const m = M.by[mid];
+    if (edited || m.total <= before) { if (!edited) toast('인증을 기록했어요'); openBook(mid); return; }
+    S.fresh = { rec: id, from: before }; S.book = mid; S.page = Math.floor((m.total - 1) / 10); go('book');
+    const st = stageOf(m.total), done = Math.floor(m.total / 10) > Math.floor(before / 10);
+    setTimeout(() => {
+      S.fresh = null;
+      if (st > stageOf(before)) open(`<div class="unlock" style="${theme(m.hue)}">${wingSvg(st)}<h2>${STAGES[st][1]}</h2><p>날개 ${STAGES[st][0]}개를 모아 새로운 날개가 열렸어요.</p><button class="main" data-act="close">스티커북 보기</button></div>`);
+      else toast(done ? '스티커판을 완성했어요. 다음 페이지가 열렸어요' : `날개 ${m.total - before}개가 붙었어요`);
+    }, 900 + Math.min(10, m.total - before) * 160);
+  }
+
+  /* ── WING BOOK ── */
+  function openBook(mid) { S.book = mid; S.page = null; S.more = 1; go('book'); }
+  function book() {
+    const m = M.by[S.book] || mine() || M.active[0];
+    if (!m) return `<section class="band"><div class="in">${empty('아직 멤버가 없어요.')}</div></section>`;
+    const last = Math.floor(m.total / 10), page = int(S.page ?? last, 0, last), st = stageOf(m.total), next = STAGES[st + 1];
+    const slots = Array.from({ length: 10 }, (_, i) => { const n = page * 10 + i, s = m.stickers[n], stg = stageOf(n), fr = s && S.fresh?.rec === s.rec;
+      return `<li>${s ? `<span class="stk${fr ? ' new' : ''}" style="--r:${[-7, 5, -3, 8, -5, 6, -8, 3, 7, -4][i]}deg;${fr ? `animation-delay:${Math.max(0, n - Math.max(S.fresh.from, page * 10)) * .16 + .25}s` : ''}" title="${h(s.name)} · ${h(dateName(s.date))}">${wingSvg(stg)}</span>` : ghostSvg(stg)}<small>${n + 1}</small></li>`; }).join('');
+    const recs = [...m.recs].sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : b.at - a.at), shown = recs.slice(0, S.more * 15);
+    const sumBy = key => { const o = {}; for (const r of m.recs) { const k = key(r.date); o[k] = (o[k] || 0) + r.wings; } return o; };
+    const wk = sumBy(weekKey), mo = sumBy(s => s.slice(0, 7)), now = new Date();
+    const weeks = Array.from({ length: 8 }, (_, i) => { const d = plus(monday(now), -7 * i); return [weekName(d), wk[ymd(d)] || 0]; });
+    const months = Array.from({ length: 6 }, (_, i) => { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); return [`${d.getFullYear()}년 ${d.getMonth() + 1}월`, mo[ymd(d).slice(0, 7)] || 0]; });
+    const bars = xs => { const top = Math.max(10, ...xs.map(x => x[1])); return `<ol class="bars">${xs.map(([l, n]) => `<li><span>${l}</span><i><i style="width:${n / top * 100}%"></i></i><b>${n}</b></li>`).join('')}</ol>`; };
+    return `<div style="${theme(m.hue)}"><section class="band cover"><div class="in">${picker(m.id, 'book')}
+      <div class="bookhead"><div><h1>${h(m.name)}</h1><p>누적 날개 ${wingN(m.total)}개, 지금은 <b>${STAGES[st][1]}</b></p>${canEdit(m.id) ? `<button class="text" data-act="name" data-id="${h(m.id)}">닉네임과 색 바꾸기</button>` : ''}</div>
+      <p class="nextup">${next ? `${next[1]}까지 ${wingN(next[0] - m.total)}개<i class="meter"><i style="width:${(m.total - STAGES[st][0]) / (next[0] - STAGES[st][0]) * 100}%"></i></i>` : '모든 날개를 완성했어요'}</p></div>
+      <div class="binder"><div class="sheet"><div class="pager"><button class="round" data-act="page" data-id="${page - 1}" ${page ? '' : 'disabled'} aria-label="이전 스티커판">‹</button><p><b>${page + 1}</b>번째 스티커판${page < last ? '<span class="full">완성</span>' : ''}</p><button class="round" data-act="page" data-id="${page + 1}" ${page < last ? '' : 'disabled'} aria-label="다음 스티커판">›</button></div><ol class="slots">${slots}</ol></div></div></div></section>
+      <section class="band"><div class="in"><h2>성장 단계</h2><ol class="stages">${STAGES.slice(1).map(([k, n], i) => `<li class="${m.total >= k ? 'on' : ''}">${m.total >= k ? wingSvg(i + 1) : ghostSvg(i + 1)}<strong>${n}</strong><span>${m.total >= k ? '해금 완료' : `날개 ${k}개`}</span></li>`).join('')}</ol></div></section>
+      <section class="band tint"><div class="in grow"><div><h2>주간 성장</h2>${bars(weeks)}</div><div><h2>월간 성장</h2>${bars(months)}</div></div></section>
+      <section class="band"><div class="in"><h2>날짜별 기록</h2>${recs.length ? `<div class="feed">${shown.map(r => recCard(m, r)).join('')}</div>${recs.length > shown.length ? '<p class="center"><button class="soft" data-act="more">이전 기록 더 보기</button></p>' : ''}` : empty('아직 기록이 없어요.', canEdit(m.id) ? '<button class="main" data-act="go" data-id="quest">첫 날개 붙이기</button>' : '')}</div></section></div>`;
+  }
+
+  /* ── CURRICULUM ── */
+  const CF = [['grade', '학년', 40], ['exam', '수험 유형', 60], ['major', '희망 학과', 60], ['pass', '이용 중인 인강 패스', 80]];
+  const SF = [['subject', '과목', 60], ['teacher', '강사', 60], ['course', '강좌명', 120], ['book', '교재명', 120], ['memo', '메모', 200]];
+  const curPath = m => m.uid && D()['curr/' + m.uid] ? 'curr/' + m.uid : 'curr/' + m.id;
+  function curriculum() {
+    const m = M.by[S.cur] || mine() || M.active[0];
+    if (!m) return `<section class="band"><div class="in">${empty('아직 멤버가 없어요.')}</div></section>`;
+    if (S.c?.mid === m.id) return curForm(m);
+    const c = D()[curPath(m)], subs = Array.isArray(c?.subjects) ? c.subjects : [];
+    const facts = c ? CF.map(([k, l]) => [l, k === 'pass' && c.solo ? [c.pass, '독학'].filter(Boolean).join(', ') : c[k]]).filter(f => f[1]) : [];
+    return `<div style="${theme(m.hue)}"><section class="band cover"><div class="in">${picker(m.id, 'cur')}<div class="bookhead"><div><h1>${h(m.name)}</h1><p>인강과 과목별 공부 계획</p></div>${canEdit(m.id) ? `<button class="main" data-act="c-edit">${c ? '수정하기' : '커리큘럼 쓰기'}</button>` : ''}</div>
+      ${facts.length ? `<dl class="facts">${facts.map(([l, v]) => `<div><dt>${l}</dt><dd>${h(v)}</dd></div>`).join('')}</dl>` : ''}</div></section>
+      <section class="band"><div class="in">${c ? `<h2>과목별 계획</h2><ul class="subs">${subs.map(s => { const p = int(s.progress, 0, 100, 0); return `<li><strong>${h(s.subject || '과목')}</strong><div><b>${h([s.teacher, s.course].filter(Boolean).join(' '))}</b>${s.book ? `<span>교재 ${h(s.book)}</span>` : ''}${s.memo ? `<span>${h(s.memo)}</span>` : ''}</div><p><i class="meter"><i style="width:${p}%"></i></i>${p}%</p></li>`; }).join('') || '<li class="mute">등록된 과목이 없어요.</li>'}</ul>
+      ${c.goal || c.worry ? `<div class="grow words">${c.goal ? `<div><h2>겨울방학 목표</h2><p>${h(c.goal)}</p></div>` : ''}${c.worry ? `<div><h2>고민</h2><p>${h(c.worry)}</p></div>` : ''}</div>` : ''}` : empty('아직 작성한 커리큘럼이 없어요.')}</div></section></div>`;
+  }
+  function curForm(m) {
+    const c = S.c.data;
+    return `<section class="band" style="${theme(m.hue)}"><form class="in" id="cform"><h1>${h(m.name)}의 커리큘럼</h1><div class="four">${CF.map(([k, l, n]) => `<label>${l}<input id="c-${k}" data-c="${k}" maxlength="${n}" value="${h(c[k])}"></label>`).join('')}</div>
+      <label class="check"><input type="checkbox" id="c-solo" data-c="solo" ${c.solo ? 'checked' : ''}>인강 없이 독학해요</label>
+      <h2>과목</h2>${c.subjects.map((s, i) => `<fieldset class="subrow"><legend>${h(s.subject || `과목 ${i + 1}`)}</legend>${SF.map(([k, l, n]) => `<label>${l}<input id="c-${i}-${k}" data-ci="${i}" data-c="${k}" maxlength="${n}" value="${h(s[k])}"></label>`).join('')}<label>학습 진행률 <output>${int(s.progress, 0, 100, 0)}%</output><input type="range" id="c-${i}-progress" min="0" max="100" step="5" data-ci="${i}" data-c="progress" value="${int(s.progress, 0, 100, 0)}"></label><button type="button" class="text" data-act="c-del" data-id="${i}">과목 삭제</button></fieldset>`).join('')}
+      <button type="button" class="soft" data-act="c-add">과목 추가</button>
+      <div class="two gap"><label>겨울방학 공부 목표<textarea id="c-goal" data-c="goal" rows="4" maxlength="2000">${h(c.goal)}</textarea></label><label>커리큘럼 관련 고민<textarea id="c-worry" data-c="worry" rows="4" maxlength="2000">${h(c.worry)}</textarea></label></div>
+      <div class="submit"><button type="button" class="soft" data-act="c-cancel">취소</button><button class="main" id="c-save">저장하기</button></div></form></section>`;
+  }
+
+  /* ── ADMIN ── */
+  const TABS = { members: '멤버', missions: '미션', grant: '날개 지급', records: '인증 기록', notices: '공지', backup: '백업' };
+  function admin() {
+    if (!isAdmin()) return `<section class="band"><div class="in">${empty('관리자만 볼 수 있는 페이지예요.')}</div></section>`;
+    const body = {
+      members() {
+        const claims = list('claims', (a, b) => (a.at || 0) - (b.at || 0)).filter(c => M.by[c.mid] && !M.members.some(m => m.uid === c.id));
+        return `${claims.length ? `<div class="ask"><h2>연결 요청</h2><p>멤버가 단톡방에서 알려 준 확인 번호와 같을 때만 승인해 주세요.</p>${claims.map(c => `<div class="row"><strong>${h(M.by[c.mid].name)}</strong><span>확인 번호 <b>${h(c.pin)}</b></span><button class="main" data-act="claim-ok" data-id="${h(c.id)}">승인</button><button class="text" data-act="claim-no" data-id="${h(c.id)}">거절</button></div>`).join('')}</div>` : ''}
+        <div class="head"><h2>멤버 ${M.active.length}명</h2><button class="main" data-act="member-new">멤버 추가</button></div>
+        <div class="rows">${M.members.map(m => `<div class="row${m.active === false ? ' off' : ''}" style="${theme(m.hue)}">${wingSvg(stageOf(m.total))}<strong>${h(m.name)}</strong><span>${m.active === false ? '숨김' : m.admin ? '관리자' : STORE.mode === 'artifact' ? m.uid ? '연결됨' : '미연결' : ''}</span><button class="text" data-act="name" data-id="${h(m.id)}">수정</button>${STORE.invite ? `<button class="text" data-act="invite" data-id="${h(m.id)}">초대 코드 발급</button>` : m.uid && !m.admin ? `<button class="text" data-act="unlink" data-id="${h(m.id)}">연결 해제</button>` : ''}${m.admin ? '' : `<button class="text" data-act="member-off" data-id="${h(m.id)}">${m.active === false ? '다시 보이기' : '숨기기'}</button>`}</div>`).join('')}</div>`; },
+      missions: () => `<div class="head"><h2>미션과 날개 보상</h2><button class="main" data-act="mission" data-id="">미션 추가</button></div><p class="mute">보상을 바꾸면 이후 인증부터 적용돼요.</p>${Object.entries(CATS).map(([c, [t]]) => `<h3>${t}</h3><div class="rows">${M.missions.filter(x => x.cat === c).map(x => `<div class="row${x.active === false ? ' off' : ''}"><strong>${h(x.name)}</strong><span>날개 ${int(x.wings, 0, 20)}개${x.active === false ? ', 숨김' : ''}</span><button class="text" data-act="mission" data-id="${h(x.id)}">수정</button><button class="text" data-act="mission-off" data-id="${h(x.id)}">${x.active === false ? '다시 보이기' : '숨기기'}</button></div>`).join('')}</div>`).join('')}`,
+      grant() { const gs = M.members.flatMap(m => m.recs.filter(r => r.kind === 'grant').map(r => [m, r])).sort((a, b) => b[1].at - a[1].at);
+        return `<div class="head"><h2>날개 직접 지급</h2><button class="main" data-act="grant">날개 지급</button></div>${gs.length ? `<div class="rows">${gs.map(([m, r]) => `<div class="row">${pill(m)}<strong>${h(r.reason || '관리자 지급')}</strong><span>${h(dateName(r.date))}, 날개 ${r.wings}개</span><button class="text" data-act="rec-del" data-id="${h(r.path)}">지급 취소</button></div>`).join('')}</div>` : empty('직접 지급한 날개가 없어요.')}`; },
+      records() { const rs = M.members.filter(m => !S.aMid || m.id === S.aMid).flatMap(m => m.recs.filter(r => r.kind !== 'grant' && (!S.aDate || r.date === S.aDate)).map(r => [m, r])).sort((a, b) => a[1].date < b[1].date ? 1 : a[1].date > b[1].date ? -1 : b[1].at - a[1].at);
+        return `<h2>날짜별 인증 현황</h2><div class="two filter"><label>날짜<input type="date" id="a-date" data-a="aDate" value="${h(S.aDate)}"></label><label>멤버<select id="a-mid" data-a="aMid"><option value="">전체 멤버</option>${M.members.map(m => `<option value="${h(m.id)}" ${m.id === S.aMid ? 'selected' : ''}>${h(m.name)}</option>`).join('')}</select></label><button class="soft" data-act="a-all">전체 날짜</button></div>
+        ${S.aDate ? `<div class="status">${M.active.map(m => `<span style="${theme(m.hue)}" class="${m.recs.some(r => r.kind !== 'grant' && r.date === S.aDate) ? 'on' : ''}">${h(m.name)}</span>`).join('')}</div><p class="mute">색이 채워진 멤버가 이날 인증한 멤버예요.</p>` : ''}
+        ${rs.length ? `<div class="feed">${rs.slice(0, 100).map(([m, r]) => recCard(m, r, 1)).join('')}</div>${rs.length > 100 ? '<p class="mute">최근 100건을 보여 주고 있어요. 날짜나 멤버로 좁혀 보세요.</p>' : ''}` : empty('해당하는 인증 기록이 없어요.')}`; },
+      notices: () => `<div class="head"><h2>공지</h2><button class="main" data-act="notice-new">공지 쓰기</button></div><div class="rows">${list('notices', (a, b) => (b.at || 0) - (a.at || 0)).map(n => `<div class="row"><strong>${h(n.title)}</strong><span>${h(dateName(ymd(new Date(Number(n.at) || 0))))}</span><button class="text" data-act="notice-edit" data-id="${h(n.id)}">수정</button><button class="text" data-act="notice-del" data-id="${h(n.id)}">삭제</button></div>`).join('') || empty('등록된 공지가 없어요.')}</div>`,
+      backup: () => `<h2>데이터 백업</h2><div class="cards"><div><h3>전체 백업</h3><p>멤버, 미션, 기록, 커리큘럼을 모두 담은 파일이에요.</p><button class="main" data-act="out-json">백업 파일 저장</button></div><div><h3>인증 기록 표</h3><p>엑셀이나 구글 시트에서 열 수 있어요.</p><button class="soft" data-act="out-csv">CSV로 내보내기</button></div><div><h3>백업 불러오기</h3><p>같은 항목은 백업 파일의 내용으로 바뀌어요.</p><label class="soft file">파일 선택<input type="file" id="in-json" accept=".json,application/json"></label></div></div>`
+    };
+    return `<section class="band"><div class="in"><h1>관리자</h1><div class="scroll chips tabs">${Object.entries(TABS).map(([k, l]) => `<button data-act="tab" data-id="${k}" aria-pressed="${k === S.tab}">${l}</button>`).join('')}</div><div class="panel">${(body[S.tab] || body.members)()}</div></div></section>`;
+  }
+
+  /* ── 접속 안내 ── */
+  function gate() {
+    if (STORE.state !== 'live') return `<div class="gate"><h1>연결을 기다리고 있어요</h1><p>저장소와 연결되면 인증할 수 있어요.</p></div>`;
+    if (me()?.readonly) return `<div class="gate"><h1>지금은 보기만 할 수 있어요</h1><p>인증하려면 관리자에게 이 사이트의 편집자 초대를 요청해 주세요.</p></div>`;
+    const c = D()['claims/' + me()?.key];
+    if (c && M.by[c.mid]) return `<div class="gate"><h1>관리자 승인을 기다리고 있어요</h1><p>${h(M.by[c.mid].name)} 님의 확인 번호를 단톡방에서 관리자에게 알려 주세요.</p><p class="pin">${h(c.pin)}</p><button class="text" data-act="claim-cancel">닉네임 다시 고르기</button></div>`;
+    return `<div class="gate"><h1>내 닉네임을 골라 주세요</h1><p>관리자가 승인하면 내 스티커북에 기록할 수 있어요.</p><div class="chips wrap">${M.active.filter(m => !m.uid && !m.admin).map(m => `<button data-act="claim" data-id="${h(m.id)}" style="${theme(m.hue)}">${h(m.name)}</button>`).join('')}</div></div>`;
+  }
+  const NOTE = {
+    login: () => `<section class="hero login"><div class="in"><div class="say">${wingSvg(1)}<h1>STUDY QUEST</h1><p class="slogan">Little steps, little wings.</p><form id="login"><label>초대 코드<input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label><button class="main">들어가기</button><p id="loginmsg" role="alert"></p></form></div></div></section>`,
+    nodb: () => `<section class="band"><div class="in"><div class="gate"><h1>저장소를 열 수 없어요</h1><p>Claude에 로그인한 뒤 초대받은 계정으로 다시 열어 주세요.</p></div></div></section>`
+  };
+
+  /* ── 그리기 ── */
+  const VIEWS = { home: ['HOME', home], quest: ['QUEST', quest], book: ['WING BOOK', book], curriculum: ['CURRICULUM', curriculum], admin: ['ADMIN', admin] };
+  let stale = false, held = 0;
+  const typing = () => { const a = document.activeElement; return a && $('#main').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'checkbox'; };
+  function render(force) {
+    if (!force && (typing() || S.fresh || held)) { compute(); sync(); stale = true; return; }
+    stale = false; compute(); sync();
+    const main = $('#main'), a = document.activeElement, fid = a && main.contains(a) ? a.id : '', sx = $$('.scroll', main).map(e => e.scrollLeft);
+    const wait = STORE.state === 'loading' || (STORE.state === 'slow' && !M.members.length);
+    $('#nav').innerHTML = NOTE[STORE.state] ? '' : Object.entries(VIEWS).filter(([k]) => k !== 'admin' || isAdmin()).map(([k, [l]]) => `<a href="#${k}" ${k === S.view ? 'aria-current="page"' : ''}>${l}</a>`).join('');
+    $('#who').innerHTML = me() && !NOTE[STORE.state] ? mine() ? `<button data-act="book" data-id="${h(mine().id)}" style="${theme(mine().hue)}">${h(mine().name)}</button>${STORE.logout ? '<button class="text" data-act="logout">나가기</button>' : ''}` : me().admin ? '' : '<button data-act="go" data-id="quest">닉네임 연결</button>' : '';
+    main.innerHTML = NOTE[STORE.state] ? NOTE[STORE.state]() : wait ? `<p class="loading">${STORE.state === 'slow' ? '연결이 늦어지고 있어요. 네트워크를 확인해 주세요' : '스티커북을 펼치는 중이에요'}</p>` : VIEWS[S.view][1]();
+    $$('.scroll', main).forEach((e, i) => { e.scrollLeft = sx[i] || 0; if (!sx.length) { const p = $('[aria-pressed=true]', e); if (p) e.scrollLeft = p.offsetLeft - e.offsetLeft - 40; } });
+    if (fid) document.getElementById(fid)?.focus({ preventScroll: true });
+  }
+  function sync() { $('#sync').textContent = { live: '공동 저장소에 연결됨', slow: '연결을 기다리고 있어요', lost: '연결이 끊겼어요. 새로고침해 주세요' }[STORE.state] || ''; $('#sync').dataset.s = STORE.state; }
+  function go(v) { $('#toast').className = ''; if (v !== 'quest' && S.q?.path) S.q = null; S.view = VIEWS[v] ? v : 'home'; if (location.hash.slice(1) !== S.view) history.replaceState(null, '', '#' + S.view); render(true); scrollTo(0, 0); }
+  let tt; function toast(t, undo) { const el = $('#toast'); el.textContent = t; if (undo) { const b = document.createElement('button'); b.textContent = '되돌리기'; b.onclick = () => { el.className = ''; undo(); }; el.append(b); } if ($('#dlg').open) $('#dlg').append(el); else document.body.append(el); el.className = 'on'; clearTimeout(tt); tt = setTimeout(() => el.className = '', undo ? 8000 : 3200); }
+  let busy = false;
+  async function save(ops, ok) {
+    if (busy) return false; busy = true; document.body.classList.add('busy');
+    const old = ops.map(o => [o.path, D()[o.path]]);
+    try {
+      await STORE.write(ops);
+      STORE.docs = { ...STORE.docs }; for (const o of ops) o.data ? STORE.docs[o.path] = o.data : delete STORE.docs[o.path];
+      compute(); if (ok) toast(ok); return old;
+    } catch (e) { toast(e.message || '저장하지 못했어요'); return false; }
+    finally { busy = false; document.body.classList.remove('busy'); }
+  }
+  async function remove(path, msg) {
+    const d = D()[path]; if (!d || !await save([{ path }])) return;
+    render(true); toast(msg, async () => { if (await save([{ path, data: d }], '되돌렸어요')) render(true); });
+  }
+  const open = html => { $('#dlg').innerHTML = html; if (!$('#dlg').open) $('#dlg').showModal(); };
+  const close = () => { document.body.append($('#toast')); $('#dlg').close(); };
+  let onForm;
+  function form(title, fields, fn, btn = '저장하기') {
+    open(`<form id="dform"><h2>${title}</h2>${fields.map(f => f.html || `<label>${f.l}${f.opts ? `<select id="d-${f.k}" name="${f.k}">${f.opts.map(([v, l]) => `<option value="${h(v)}" ${v === f.v ? 'selected' : ''}>${h(l)}</option>`).join('')}</select>` : f.rows ? `<textarea id="d-${f.k}" name="${f.k}" rows="${f.rows}" maxlength="2000">${h(f.v)}</textarea>` : `<input id="d-${f.k}" name="${f.k}" type="${f.t || 'text'}" ${f.t === 'number' ? `min="${f.min}" max="${f.max}" inputmode="numeric"` : 'maxlength="80"'} ${f.opt ? '' : 'required'} value="${h(f.v)}">`}</label>`).join('')}<div class="submit"><button type="button" class="soft" data-act="close">취소</button><button class="main">${btn}</button></div></form>`);
+    onForm = fn;
+  }
+  const hues = v => ({ html: `<fieldset class="hues"><legend>테마 색</legend>${HUES.map((x, i) => `<label style="${theme(x)}"><input type="radio" name="hue" id="d-hue-${i}" value="${x}" ${x === int(v, 0, 360) ? 'checked' : ''} aria-label="색 ${i + 1}"><i></i></label>`).join('')}</fieldset>` });
+  const strip = m => { const o = { ...D()['members/' + m] }; return o; };
+
+  /* ── 내보내기 ── */
+  async function download(filename, text, type) {
+    try {
+      const blob = new Blob([text], { type });
+      if (STORE.mode === 'artifact') { const d = await claude.use('downloads'); if (!d) return toast('이 화면에서는 파일을 저장할 수 없어요'); await d.save({ filename, data: blob }); }
+      else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+    } catch { toast('파일 저장이 취소되었어요'); }
+  }
+  const csv = () => { const cell = v => { v = String(v ?? ''); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
+    const rows = [['닉네임', '날짜', '과목', '공부 목표', '공부 내용 및 분량', '오답 및 복습', '성찰', '미션', '날개']];
+    for (const m of M.members) for (const r of m.recs) rows.push([m.name, r.date, ...FIELDS.map(([k]) => r[k]), r.items.map(q => q.name + (q.note ? ` (${q.note})` : '')).join(', '), r.wings]);
+    return '\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n'); };
+  async function restore(file) {
+    let docs; try { const j = JSON.parse(await file.text()); if (j.app !== 'study-quest' || typeof j.docs !== 'object') throw 0; docs = j.docs; } catch { return toast('STUDY QUEST 백업 파일이 아니에요'); }
+    const uids = {}; for (const [p, d] of Object.entries(docs)) if (p.startsWith('members/') && d.uid) uids[d.uid] = p.slice(8);
+    const ops = [];
+    for (const [p, d] of Object.entries(docs)) {
+      if (!/^((members|missions|notices|profiles|curr|adminlogs)\/[\w.~:@+-]+|logs\/[\w.~:@+-]+\/items\/[\w.~:@+-]+)$/.test(p) || !d || typeof d !== 'object') continue;
+      let path = p, data = d;
+      if (STORE.mode === 'supabase') { const s = p.split('/'); if (/^(logs|profiles|curr)$/.test(s[0]) && uids[s[1]]) { s[1] = uids[s[1]]; path = s.join('/'); } if (s[0] === 'members') { data = { ...d }; delete data.uid; } if (s[0] === 'adminlogs' && d.kind !== 'grant' && d.mid) path = `logs/${d.mid}/items/${s[1]}`; }
+      if (JSON.stringify(D()[path]) !== JSON.stringify(data)) ops.push({ path, data });
+    }
+    if (!ops.length) return toast('이미 백업 파일과 같은 상태예요');
+    form('백업 불러오기', [{ html: `<p>${ops.length}개 항목을 백업 파일의 내용으로 바꿔요. 파일에 없는 기록은 그대로 남아요.</p>` }], async () => { for (let i = 0; i < ops.length; i += 100) if (!await save(ops.slice(i, i + 100))) return false; toast('백업을 불러왔어요'); }, '불러오기');
+  }
+
+  /* ── 동작 ── */
+  const ACT = {
+    go: id => go(id), book: id => openBook(id), close,
+    page: id => { S.page = +id; render(true); }, more: () => { S.more++; render(true); },
+    cur: id => { S.cur = id; render(true); },
+    'sp-add': id => { S.q.touched = 1; S.q.specials.push({ id, note: '' }); render(true); $(`#sp-${S.q.specials.length - 1}`)?.focus(); },
+    'sp-del': id => { S.q.specials.splice(+id, 1); render(true); },
+    'q-cancel': () => { const b = S.q.mid; S.q = null; openBook(b); },
+    'rec-edit': path => { const m = M.members.find(x => x.recs.some(r => r.path === path)), r = m?.recs.find(r => r.path === path); if (!r) return;
+      const qs = Array.isArray(r.quests) ? r.quests : [], sp = q => (M.missions.find(x => x.id === q.id)?.cat || q.cat) === 'special';
+      S.q = { mid: m.id, date: r.date, path, touched: 1, text: Object.fromEntries(FIELDS.map(([k]) => [k, r[k] || ''])), picks: qs.filter(q => !sp(q)).map(q => q.id), specials: qs.filter(sp).map(q => ({ id: q.id, note: q.note || '' })), old: Object.fromEntries(qs.map(q => [q.id, int(q.w, 0, 20)])) }; go('quest'); },
+    'rec-del': path => remove(path, '삭제했어요. 날개 개수에도 반영됐어요'),
+    'c-edit': () => { const m = M.by[S.cur] || mine() || M.active[0], c = D()[curPath(m)]; S.cur = m.id; S.c = { mid: m.id, data: JSON.parse(JSON.stringify({ ...c, subjects: Array.isArray(c?.subjects) && c.subjects.length ? c.subjects : [{}] })) }; render(true); scrollTo(0, 0); },
+    'c-add': () => { S.c.data.subjects.push({}); render(true); $(`#c-${S.c.data.subjects.length - 1}-subject`)?.focus(); },
+    'c-del': i => { S.c.data.subjects.splice(+i, 1); render(true); },
+    'c-cancel': () => { S.c = null; render(true); },
+    tab: id => { S.tab = id; render(true); }, 'a-all': () => { S.aDate = ''; render(true); },
+    name: id => { const m = M.by[id]; form('닉네임과 색', [{ k: 'name', l: '닉네임', v: m.name }, hues(m.hue)], f => { const name = f.name.trim(), hue = +f.hue || m.hue, at = Date.now(); if (!name) return false;
+      return save([isAdmin() ? { path: 'members/' + id, data: { ...strip(id), name, hue, nameAt: at } } : { path: 'profiles/' + me().key, data: { name, hue, at } }], '저장했어요'); }); },
+    'member-new': () => form('멤버 추가', [{ k: 'name', l: '닉네임', v: '' }, hues(HUES[M.members.length % HUES.length])], f => f.name.trim() ? save([{ path: 'members/' + newId(), data: { name: f.name.trim(), hue: +f.hue || 258, order: Math.max(0, ...M.members.map(m => m.order || 0)) + 1, active: true } }], '스티커북을 만들었어요') : false),
+    'member-off': async id => { if (await save([{ path: 'members/' + id, data: { ...strip(id), active: M.by[id].active === false } }])) render(true); },
+    unlink: async id => { const d = strip(id), u = d.uid; delete d.uid; if (await save([{ path: 'members/' + id, data: d }, { path: 'claims/' + u }])) { render(true); toast('연결을 해제했어요', async () => { if (await save([{ path: 'members/' + id, data: { ...d, uid: u } }], '되돌렸어요')) render(true); }); } },
+    claim: async id => { if (await save([{ path: 'claims/' + me().key, data: { mid: id, pin: String(1000 + Math.floor(Math.random() * 9000)), at: Date.now() } }])) render(true); },
+    'claim-cancel': async () => { if (await save([{ path: 'claims/' + me().key }])) render(true); },
+    'claim-ok': async id => { const c = D()['claims/' + id]; if (M.by[c.mid].uid) return toast('이미 다른 계정과 연결된 닉네임이에요'); if (await save([{ path: 'members/' + c.mid, data: { ...strip(c.mid), uid: id } }], '연결했어요')) render(true); },
+    'claim-no': async id => { if (await save([{ path: 'claims/' + id }], '거절했어요')) render(true); },
+    invite: async id => { try { const r = await STORE.invite(id); open(`<div class="unlock"><h2>${h(M.by[id].name)} 님의 초대 코드</h2><p class="pin">${h(r.code)}</p><p>본인에게만 보내 주세요. 새로 발급하면 이전 코드는 쓸 수 없어요.</p><button class="soft" data-act="copy" data-id="${h(r.code)}">코드 복사</button> <button class="main" data-act="close">닫기</button></div>`); } catch (e) { toast(e.message); } },
+    copy: async t => { try { await navigator.clipboard.writeText(t); toast('복사했어요'); } catch { toast('코드를 길게 눌러 복사해 주세요'); } },
+    logout: () => STORE.logout(),
+    mission: id => { const x = M.missions.find(m => m.id === id); form(id ? '미션 수정' : '미션 추가', [{ k: 'name', l: '미션 이름', v: x?.name }, { k: 'cat', l: '종류', v: x?.cat || 'daily', opts: Object.entries(CATS).map(([k, [t]]) => [k, t]) }, { k: 'wings', l: '날개 개수', t: 'number', min: 1, max: 20, v: x?.wings ?? 1 }],
+      f => f.name.trim() ? save([{ path: 'missions/' + (id || newId()), data: { ...D()['missions/' + id], name: f.name.trim(), cat: f.cat, wings: int(f.wings, 1, 20), order: x?.order ?? Math.max(0, ...M.missions.map(m => m.order || 0)) + 1, active: x?.active ?? true } }], '저장했어요') : false); },
+    'mission-off': async id => { const d = D()['missions/' + id]; if (await save([{ path: 'missions/' + id, data: { ...d, active: d.active === false } }])) render(true); },
+    grant: () => form('날개 지급', [{ k: 'mid', l: '멤버', v: '', opts: M.active.map(m => [m.id, m.name]) }, { k: 'n', l: '날개 개수', t: 'number', min: 1, max: 100, v: 1 }, { k: 'reason', l: '사유', v: '', opt: 1 }], f => save([{ path: 'adminlogs/' + newId(), data: { kind: 'grant', mid: f.mid, n: int(f.n, 1, 100), reason: f.reason.trim(), date: today(), at: Date.now() } }], '날개를 지급했어요'), '지급하기'),
+    'notice-new': () => notice(), 'notice-edit': id => notice(id), 'notice-del': id => remove('notices/' + id, '공지를 삭제했어요'),
+    'out-json': () => download(`study-quest-${today()}.json`, JSON.stringify({ app: 'study-quest', savedAt: new Date().toISOString(), docs: D() }, null, 1), 'application/json'),
+    'out-csv': () => download(`study-quest-${today()}.csv`, csv(), 'text/csv')
+  };
+  const notice = id => { const n = D()['notices/' + id]; form(id ? '공지 수정' : '공지 쓰기', [{ k: 'title', l: '제목', v: n?.title }, { k: 'body', l: '내용', v: n?.body, rows: 5 }], f => f.title.trim() ? save([{ path: 'notices/' + (id || newId()), data: { title: f.title.trim(), body: f.body.trim(), at: n?.at || Date.now() } }], '공지를 등록했어요') : false); };
+
+  document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) { e.preventDefault(); ACT[b.dataset.act]?.(b.dataset.id); } });
+  document.addEventListener('input', e => { const t = e.target, d = t.dataset, v = t.type === 'checkbox' ? t.checked : t.value;
+    if (d.t) { S.q.text[d.t] = v; S.q.touched = 1; } else if (d.sp) S.q.specials[d.sp].note = v;
+    else if (d.c) { const o = d.ci ? S.c.data.subjects[d.ci] : S.c.data; o[d.c] = d.c === 'progress' ? +v : v; if (d.c === 'progress') t.previousElementSibling.textContent = v + '%'; } });
+  document.addEventListener('change', e => { const t = e.target, d = t.dataset;
+    if (d.q && t.value) { S.q[d.q] = t.value; S.q.touched = 1; render(true); }
+    else if (d.pick) { S.q.touched = 1; S.q.picks = S.q.picks.filter(x => x !== d.pick); if (t.checked) S.q.picks.push(d.pick); render(true); }
+    else if (d.a) { S[d.a] = t.value; render(true); }
+    else if (t.id === 'in-json' && t.files[0]) { restore(t.files[0]); t.value = ''; } });
+  document.addEventListener('submit', async e => { e.preventDefault(); const id = e.target.id;
+    if (id === 'qform') saveQuest();
+    else if (id === 'cform') { const m = M.by[S.c.mid], d = S.c.data; d.subjects = d.subjects.filter(s => Object.entries(s).some(([k, v]) => k !== 'progress' && String(v || '').trim())); d.at = Date.now();
+      const path = isAdmin() ? curPath(m) : 'curr/' + me().key; if (await save([{ path, data: d }], '커리큘럼을 저장했어요')) { S.c = null; render(true); scrollTo(0, 0); } }
+    else if (id === 'dform') { const f = Object.fromEntries(new FormData(e.target)); if (await onForm(f) !== false) { close(); render(true); } }
+    else if (id === 'login') { $('#loginmsg').textContent = ''; try { await STORE.login($('#code').value); render(true); } catch (x) { const el = $('#loginmsg'); if (el) el.textContent = x.message; } } });
+  // 입력 중이거나 버튼을 누르는 동안에는 다른 기기의 변경을 바로 다시 그리지 않는다.
+  document.addEventListener('pointerdown', () => { held = 1; });
+  for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => setTimeout(() => { held = 0; if (stale) render(); }, 60));
+  document.addEventListener('focusout', () => setTimeout(() => { if (stale) render(); }, 250));
+  setInterval(() => { if (stale) render(); }, 1500);
+  $('#dlg').addEventListener('click', e => { if (e.target.id === 'dlg') close(); });
+  $('#dlg').addEventListener('close', () => document.body.append($('#toast')));
+  addEventListener('hashchange', () => { const v = location.hash.slice(1); if (VIEWS[v] && v !== S.view) go(v); });
+
+  STORE.onchange = () => render();
+  const start = saved => { const v = location.hash.slice(1); if (saved?.S) { const { q, c, view, book, page, cur, tab } = saved.S; Object.assign(S, { q, c, view, book, page, cur, tab }); } if (VIEWS[v]) S.view = v; render(true); STORE.start(); };
+  const hot = window.claude?.hot; hot?.snapshot?.(() => ({ S: JSON.parse(JSON.stringify(S)) }));
+  hot?.ready ? hot.ready(start) : start(hot?.data);
+}
