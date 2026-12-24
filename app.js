@@ -80,7 +80,7 @@
     <header>${who ? `<button class="name" data-act="book" data-id="${h(m.id)}">${h(m.name)}</button>` : ''}<time>${h(dateName(r.date))}</time>${r.subject ? `<span>${h(r.subject)}</span>` : ''}${r.wings ? `<span class="got">날개 ${r.wings}</span>` : ''}</header>
     ${r.items.length ? `<ul class="quests">${r.items.map(q => `<li>${h(q.name)}${q.note ? `<em>${h(q.note)}</em>` : ''}${q.dup ? '<em>이미 적립된 미션</em>' : ''}</li>`).join('')}</ul>` : ''}
     ${FIELDS.slice(1).filter(([k]) => r[k]).map(([k, l]) => `<p><b>${l}</b>${h(r[k])}</p>`).join('')}
-    ${canEditRec(m, r) ? `<div class="acts">${r.kind === 'grant' ? '' : `<button class="text" data-act="rec-edit" data-id="${h(r.path)}">수정</button>`}<button class="text" data-act="rec-del" data-id="${h(r.path)}">${r.kind === 'grant' ? '지급 취소' : '삭제'}</button></div>` : ''}</article>`;
+    ${canEditRec(m, r) ? `<div class="acts">${r.kind !== 'grant' && m.id === me()?.mid ? `<button class="text kakao" data-act="share" data-id="${h(r.path)}">카톡 인증글</button>` : ''}${r.kind === 'grant' ? '' : `<button class="text" data-act="rec-edit" data-id="${h(r.path)}">수정</button>`}<button class="text" data-act="rec-del" data-id="${h(r.path)}">${r.kind === 'grant' ? '지급 취소' : '삭제'}</button></div>` : ''}</article>`;
   const empty = (t, b = '') => `<div class="empty">${ghostSvg(1)}<p>${t}</p>${b}</div>`;
 
   /* ── HOME ── */
@@ -145,14 +145,49 @@
     if (!await save([{ path, data }], q.path ? '수정했어요' : '')) return;
     const edited = !!q.path; S.q = null;
     const m = M.by[mid];
-    if (edited || m.total <= before) { if (!edited) toast('인증을 기록했어요'); openBook(mid); return; }
+    if (edited || m.total <= before) { openBook(mid); if (!edited) { if (mid === me()?.mid) share(path); toast('인증을 기록했어요'); } return; }
     S.fresh = { rec: id, from: before }; S.book = mid; S.page = Math.floor((m.total - 1) / 10); go('book');
     const st = stageOf(m.total), done = Math.floor(m.total / 10) > Math.floor(before / 10);
     setTimeout(() => {
       S.fresh = null;
-      if (st > stageOf(before)) open(`<div class="unlock" style="${theme(m.hue)}">${wingSvg(st)}<h2>${STAGES[st][1]}</h2><p>날개 ${STAGES[st][0]}개를 모아 새로운 날개가 열렸어요.</p><button class="main" data-act="close">스티커북 보기</button></div>`);
-      else toast(done ? '스티커판을 완성했어요. 다음 페이지가 열렸어요' : `날개 ${m.total - before}개가 붙었어요`);
+      if (st > stageOf(before)) open(`<div class="unlock" style="${theme(m.hue)}">${wingSvg(st)}<h2>${STAGES[st][1]}</h2><p>날개 ${STAGES[st][0]}개를 모아 새로운 날개가 열렸어요.</p>${mid === me()?.mid ? `<button class="main" data-act="share" data-id="${h(path)}">카톡 인증글 만들기</button><button class="text" data-act="close">스티커북 보기</button>` : '<button class="main" data-act="close">스티커북 보기</button>'}</div>`);
+      else { if (mid === me()?.mid && S.view === 'book') share(path); toast(done ? '스티커판을 완성했어요. 다음 페이지가 열렸어요' : `날개 ${m.total - before}개가 붙었어요`); }
     }, 900 + Math.min(10, m.total - before) * 160);
+  }
+
+  /* ── 카톡 인증글: 저장한 기록으로 글을 채우고, 붙여 넣기는 멤버가 직접 한다 ── */
+  const SLOTS = ['오전', '오후', '새벽'], ALLDAY = '하루';
+  let post = null; // {path, slots}
+  const findRec = path => { for (const m of M.members) { const r = m.recs.find(r => r.path === path); if (r) return [m, r]; } return []; };
+  const slotOf = r => { const d = new Date(r.at), n = d.getHours(); return ymd(d) !== r.date ? ALLDAY : n < 6 ? '새벽' : n < 12 ? '오전' : '오후'; };
+  function postText() {
+    const [m, r] = findRec(post.path); if (!r) return '';
+    const all = post.slots[0] === ALLDAY, recs = all ? m.recs.filter(x => x.date === r.date && x.kind !== 'grant') : [r], d = day(r.date);
+    const body = recs.map(x => [...FIELDS.filter(([k]) => x[k]).map(([k, l]) => `• ${l}: ${x[k]}`), ...(x.items.length ? [`• 달성 미션: ${x.items.map(q => q.name + (q.note ? ` (${q.note})` : '')).join(', ')}`] : [])].join('\n')).join('\n\n');
+    const n = recs.reduce((a, x) => a + x.wings, 0);
+    return `🪽 ${d.getMonth() + 1}월 ${d.getDate()}일 ${all ? ALLDAY : SLOTS.filter(x => post.slots.includes(x)).join('·')} 공부 인증\n\n${body}${n ? `\n\n날개 ${n}개를 모았어요 (누적 ${m.total}개)` : ''}`;
+  }
+  function share(path) {
+    const [, r] = findRec(path); if (!r) return;
+    post = { path, slots: [slotOf(r)] };
+    open(`<div class="post"><h2>카톡 인증글</h2><p class="mute">시간대를 고르고 복사해서 오픈 카톡방에 붙여 넣어 주세요. 사진은 카톡에서 함께 올리면 돼요.</p>
+      <div class="chips" role="group" aria-label="인증 시간대">${[...SLOTS, ALLDAY].map(x => `<button data-act="slot" data-id="${x}" aria-pressed="${post.slots.includes(x)}">${x}</button>`).join('')}</div>
+      <textarea id="post-text" rows="9" aria-label="인증글">${h(postText())}</textarea>
+      <div class="submit"><button class="text" data-act="close">닫기</button>${navigator.share ? '<button class="soft" data-act="post-send">공유하기</button>' : ''}<button class="main" data-act="post-copy">복사하기</button></div></div>`);
+  }
+  function pickSlot(x) {
+    const was = post.slots[0] === ALLDAY, on = post.slots.includes(x);
+    post.slots = x === ALLDAY ? [x] : was ? [x] : on ? post.slots.filter(y => y !== x) : [...post.slots, x];
+    if (!post.slots.length) post.slots = [x];
+    const el = $('#post-text'), text = postText(), cut = el.value.indexOf('\n');
+    // 하루 전체와 시간대를 오갈 때만 내용을 다시 채우고, 그 밖에는 직접 고친 글을 지키며 첫 줄만 바꾼다.
+    el.value = was !== (x === ALLDAY) ? text : text.split('\n')[0] + (cut < 0 ? '' : el.value.slice(cut));
+    $$('[data-act=slot]').forEach(b => b.setAttribute('aria-pressed', post.slots.includes(b.dataset.id)));
+  }
+  async function copyPost() {
+    const el = $('#post-text'); let ok = true;
+    try { await navigator.clipboard.writeText(el.value); } catch { el.select(); ok = document.execCommand('copy'); }
+    toast(ok ? '복사했어요. 오픈 카톡방에 붙여 넣어 주세요' : '글을 길게 눌러 복사해 주세요');
   }
 
   /* ── WING BOOK ── */
@@ -336,6 +371,8 @@
     'claim-no': async id => { if (await save([{ path: 'claims/' + id }], '거절했어요')) render(true); },
     invite: async id => { try { const r = await STORE.invite(id); open(`<div class="unlock"><h2>${h(M.by[id].name)} 님의 초대 코드</h2><p class="pin">${h(r.code)}</p><p>본인에게만 보내 주세요. 새로 발급하면 이전 코드는 쓸 수 없어요.</p><button class="soft" data-act="copy" data-id="${h(r.code)}">코드 복사</button> <button class="main" data-act="close">닫기</button></div>`); } catch (e) { toast(e.message); } },
     copy: async t => { try { await navigator.clipboard.writeText(t); toast('복사했어요'); } catch { toast('코드를 길게 눌러 복사해 주세요'); } },
+    share: path => share(path), slot: x => pickSlot(x), 'post-copy': () => copyPost(),
+    'post-send': () => navigator.share({ text: $('#post-text').value }).catch(e => { if (e.name !== 'AbortError') toast('공유 창을 열지 못했어요. 복사하기를 눌러 주세요'); }),
     logout: () => STORE.logout(),
     mission: id => { const x = M.missions.find(m => m.id === id); form(id ? '미션 수정' : '미션 추가', [{ k: 'name', l: '미션 이름', v: x?.name }, { k: 'cat', l: '종류', v: x?.cat || 'daily', opts: Object.entries(CATS).map(([k, [t]]) => [k, t]) }, { k: 'wings', l: '날개 개수', t: 'number', min: 1, max: 20, v: x?.wings ?? 1 }],
       f => f.name.trim() ? save([{ path: 'missions/' + (id || newId()), data: { ...D()['missions/' + id], name: f.name.trim(), cat: f.cat, wings: int(f.wings, 1, 20), order: x?.order ?? Math.max(0, ...M.missions.map(m => m.order || 0)) + 1, active: x?.active ?? true } }], '저장했어요') : false); },
