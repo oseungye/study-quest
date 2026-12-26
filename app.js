@@ -190,6 +190,78 @@
     toast(ok ? '복사했어요. 오픈 카톡방에 붙여 넣어 주세요' : '글을 길게 눌러 복사해 주세요');
   }
 
+  /* ── 기록 저장: 참여 현황, 달성률 순위, 공부 기록, 커리큘럼을 이미지와 PDF로 만든다 ── */
+  const SPANS = { week: '이번 주', last: '지난주', month: '이번 달', all: '전체' };
+  const KINDS = { status: '참여 현황', rank: '달성률 순위', logs: '멤버별 공부 기록', curr: '커리큘럼' };
+  let rep = null; // {kind, who, span, data, files, urls, run}
+  function spanOf(k) {
+    const now = new Date(), mon = plus(monday(now), k === 'last' ? -7 : 0);
+    if (k === 'all') return { label: '전체 기간' };
+    if (k === 'month') { const n = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate(); return { label: `${now.getMonth() + 1}월`, days: Array.from({ length: n }, (_, i) => ymd(new Date(now.getFullYear(), now.getMonth(), i + 1))) }; }
+    return { label: weekName(mon), days: Array.from({ length: 7 }, (_, i) => ymd(plus(mon, i))) };
+  }
+  const shortDay = s => { const d = day(s); return `${d.getMonth() + 1}월 ${d.getDate()}일`; };
+  function planData() {
+    const has = m => D()[curPath(m)], ms = (rep.who ? [M.by[rep.who]] : M.active).filter(has);
+    return { kind: 'curr', title: `${rep.who ? M.by[rep.who].name : '모두'}의 커리큘럼`, sub: `${shortDay(today())} 저장`, members: ms.map(m => { const c = has(m);
+      return { name: m.name, hue: m.hue, level: stageOf(m.total), goal: c.goal || '', facts: CF.map(([k, l]) => [l, k === 'pass' && c.solo ? [c.pass, '독학'].filter(Boolean).join(', ') : c[k]]).filter(f => f[1]),
+        subjects: (Array.isArray(c.subjects) ? c.subjects : []).map(s => ({ name: s.subject || '과목', progress: int(s.progress, 0, 100, 0), lines: [['강의', [s.teacher, s.course].filter(Boolean).join(' ')], ['교재', s.book], ['메모', s.memo]].filter(x => x[1]) })) }; }) };
+  }
+  function reportData() {
+    if (rep.kind === 'curr') return planData();
+    const { label, days } = spanOf(rep.span), inside = r => !days || (r.date >= days[0] && r.date <= days.at(-1)), one = rep.kind === 'logs', rank = rep.kind === 'rank';
+    const members = (one ? [M.by[rep.who]] : M.active).map(m => { const rs = m.recs.filter(inside), own = rs.filter(r => r.kind !== 'grant').sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : b.at - a.at);
+      return { name: m.name, hue: m.hue, total: m.total, level: stageOf(m.total), stage: STAGES[stageOf(m.total)][1], wings: rs.reduce((a, r) => a + r.wings, 0), days: new Set(own.map(r => r.date)),
+        recs: own.map(r => ({ date: dateName(r.date), wings: r.wings, lines: [...FIELDS.filter(([k]) => r[k]).map(([k, l]) => [l, r[k]]), ...(r.items.length ? [['달성 미션', r.items.map(q => q.name + (q.note ? ` (${q.note})` : '')).join(', ')]] : [])] })) }; });
+    let sub = days ? `${shortDay(days[0])}부터 ${shortDay(days.at(-1))}까지, ${shortDay(today())} 저장` : `${shortDay(today())} 저장`;
+    if (rank) {
+      // 달성률 = 인증한 날 / 지난 날. 모임의 첫 인증보다 앞선 날은 세지 않고, 달성률이 같으면 같은 순위로 둔다.
+      const first = M.active.flatMap(m => m.recs.filter(r => r.kind !== 'grant').map(r => r.date)).sort()[0] || today();
+      const from = days && days[0] > first ? days[0] : first, to = days && days.at(-1) < today() ? days.at(-1) : today();
+      const n = Math.max(0, Math.round((day(to) - day(from)) / 864e5) + 1);
+      for (const m of members) m.rate = n ? Math.round(m.days.size / n * 100) : 0;
+      members.sort((a, b) => b.days.size - a.days.size);
+      for (const m of members) m.rank = m.days.size ? 1 + members.filter(x => x.days.size > m.days.size).length : 0;
+      sub = n ? `${shortDay(from)}부터 ${shortDay(to)}까지 ${n}일 중 인증한 날의 비율` : '이 기간에는 아직 인증이 없어요';
+    }
+    return { kind: rep.kind, title: `${label} ${one ? '공부 기록' : rank ? '달성률 순위' : '참여 현황'}`, sub, days, today: today(), members };
+  }
+  const repName = () => `study-quest-${today()}-${[KINDS[rep.kind], rep.who && M.by[rep.who].name, rep.kind !== 'curr' && SPANS[rep.span]].filter(Boolean).map(x => x.replace(/[^\p{L}\p{N}]/gu, '')).filter(Boolean).join('-')}`;
+  // 순위와 다른 멤버의 파일은 관리자만 만든다.
+  const repMids = () => isAdmin() ? M.members : M.active.filter(m => m.id === me()?.mid);
+  function report(id) {
+    const [kind, who] = id.split(':'), mids = repMids();
+    rep = { kind, who: mids.some(m => m.id === who) ? who : '', span: 'week', urls: [] };
+    open(`<div class="post"><h2>이미지·PDF 저장</h2><div class="two"><label>내용<select id="rep-kind">${Object.entries(KINDS).filter(([k]) => k !== 'rank' || isAdmin()).map(([k, l]) => `<option value="${k}" ${k === kind ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label id="rep-whom">멤버<select id="rep-who"></select></label></div>
+      <div class="chips" id="rep-spans" role="group" aria-label="기간">${Object.entries(SPANS).map(([k, l]) => `<button data-act="rep-span" data-id="${k}" aria-pressed="${k === rep.span}">${l}</button>`).join('')}</div>
+      <div class="shot" id="rep-shot" aria-live="polite"></div>
+      <p class="mute">저장이 안 되면 그림을 길게 누르거나, 크롬이나 사파리에서 사이트를 열어 주세요.</p>
+      <div class="submit save"><button class="soft" data-act="rep-pdf" disabled>PDF 저장</button><button class="${navigator.canShare ? 'soft' : 'main'}" data-act="rep-img" disabled>이미지 저장</button>${navigator.canShare ? '<button class="main" data-act="rep-send" disabled>공유하기</button>' : ''}<button class="text" data-act="close">닫기</button></div></div>`);
+    repKind(kind);
+  }
+  function repKind(kind) {
+    const mids = repMids(), whom = kind === 'logs' || kind === 'curr', every = kind === 'curr' && isAdmin();
+    rep.kind = kind; if (!whom) rep.who = ''; else if (!rep.who && !every) rep.who = me()?.mid && mids.some(m => m.id === me().mid) ? me().mid : mids[0]?.id || '';
+    $('#rep-whom').hidden = !whom; $('#rep-spans').hidden = kind === 'curr';
+    $('#rep-who').innerHTML = `${every ? '<option value="">모두</option>' : ''}${mids.map(m => `<option value="${h(m.id)}" ${m.id === rep.who ? 'selected' : ''}>${h(m.name)}</option>`).join('')}`;
+    drawReport();
+  }
+  async function drawReport() {
+    const run = rep.run = {}, box = $('#rep-shot'), keys = $$('[data-act^=rep-]:not([data-act=rep-span])');
+    keys.forEach(b => b.disabled = true); box.innerHTML = '<p class="mute">그림을 만드는 중이에요</p>';
+    try {
+      const data = reportData(), blobs = await REPORT.images(data); if (rep.run !== run) return;
+      rep.urls.forEach(u => URL.revokeObjectURL(u)); rep.urls = blobs.map(b => URL.createObjectURL(b)); rep.data = data;
+      // 공유 창은 버튼을 누른 순간 바로 열려야 하므로 파일을 미리 만들어 둔다.
+      rep.files = blobs.map((b, i) => new File([b], `${repName()}${blobs.length > 1 ? '-' + (i + 1) : ''}.png`, { type: 'image/png' }));
+      box.innerHTML = rep.urls.map((u, i) => `<img src="${u}" alt="${h(data.title)} ${i + 1}">`).join(''); box.scrollTop = 0; keys.forEach(b => b.disabled = false);
+    } catch { if (rep.run === run) box.innerHTML = '<p class="mute">그림을 만들지 못했어요. 기간을 다시 골라 주세요.</p>'; }
+  }
+  async function sendReport() {
+    if (!navigator.canShare({ files: rep.files })) return toast('이 브라우저에서는 공유할 수 없어요. 이미지 저장을 눌러 주세요');
+    try { await navigator.share({ files: rep.files }); } catch (e) { if (e.name !== 'AbortError') toast('공유 창을 열지 못했어요. 이미지 저장을 눌러 주세요'); }
+  }
+
   /* ── WING BOOK ── */
   function openBook(mid) { S.book = mid; S.page = null; S.more = 1; go('book'); }
   function book() {
@@ -210,7 +282,7 @@
       <div class="binder"><div class="sheet"><div class="pager"><button class="round" data-act="page" data-id="${page - 1}" ${page ? '' : 'disabled'} aria-label="이전 스티커판">‹</button><p><b>${page + 1}</b>번째 스티커판${page < last ? '<span class="full">완성</span>' : ''}</p><button class="round" data-act="page" data-id="${page + 1}" ${page < last ? '' : 'disabled'} aria-label="다음 스티커판">›</button></div><ol class="slots">${slots}</ol></div></div></div></section>
       <section class="band"><div class="in"><h2>성장 단계</h2><ol class="stages">${STAGES.slice(1).map(([k, n], i) => `<li class="${m.total >= k ? 'on' : ''}">${m.total >= k ? wingSvg(i + 1) : ghostSvg(i + 1)}<strong>${n}</strong><span>${m.total >= k ? '해금 완료' : `날개 ${k}개`}</span></li>`).join('')}</ol></div></section>
       <section class="band tint"><div class="in grow"><div><h2>주간 성장</h2>${bars(weeks)}</div><div><h2>월간 성장</h2>${bars(months)}</div></div></section>
-      <section class="band"><div class="in"><h2>날짜별 기록</h2>${recs.length ? `<div class="feed">${shown.map(r => recCard(m, r)).join('')}</div>${recs.length > shown.length ? '<p class="center"><button class="soft" data-act="more">이전 기록 더 보기</button></p>' : ''}` : empty('아직 기록이 없어요.', canEdit(m.id) ? '<button class="main" data-act="go" data-id="quest">첫 날개 붙이기</button>' : '')}</div></section></div>`;
+      <section class="band"><div class="in"><div class="head"><h2>날짜별 기록</h2>${recs.length && canEdit(m.id) ? `<button class="soft" data-act="report" data-id="logs:${h(m.id)}">이미지·PDF 저장</button>` : ''}</div>${recs.length ? `<div class="feed">${shown.map(r => recCard(m, r)).join('')}</div>${recs.length > shown.length ? '<p class="center"><button class="soft" data-act="more">이전 기록 더 보기</button></p>' : ''}` : empty('아직 기록이 없어요.', canEdit(m.id) ? '<button class="main" data-act="go" data-id="quest">첫 날개 붙이기</button>' : '')}</div></section></div>`;
   }
 
   /* ── CURRICULUM ── */
@@ -223,7 +295,7 @@
     if (S.c?.mid === m.id) return curForm(m);
     const c = D()[curPath(m)], subs = Array.isArray(c?.subjects) ? c.subjects : [];
     const facts = c ? CF.map(([k, l]) => [l, k === 'pass' && c.solo ? [c.pass, '독학'].filter(Boolean).join(', ') : c[k]]).filter(f => f[1]) : [];
-    return `<div style="${theme(m.hue)}"><section class="band cover"><div class="in">${picker(m.id, 'cur')}<div class="bookhead"><div><h1>${h(m.name)}</h1><p>인강과 과목별 공부 계획</p></div>${canEdit(m.id) ? `<button class="main" data-act="c-edit">${c ? '수정하기' : '커리큘럼 쓰기'}</button>` : ''}</div>
+    return `<div style="${theme(m.hue)}"><section class="band cover"><div class="in">${picker(m.id, 'cur')}<div class="bookhead"><div><h1>${h(m.name)}</h1><p>인강과 과목별 공부 계획</p></div>${canEdit(m.id) ? `<button class="main" data-act="c-edit">${c ? '수정하기' : '커리큘럼 쓰기'}</button>${c ? `<button class="soft" data-act="report" data-id="curr:${h(m.id)}">이미지·PDF 저장</button>` : ''}` : ''}</div>
       ${facts.length ? `<dl class="facts">${facts.map(([l, v]) => `<div><dt>${l}</dt><dd>${h(v)}</dd></div>`).join('')}</dl>` : ''}</div></section>
       <section class="band"><div class="in">${c ? `<h2>과목별 계획</h2><ul class="subs">${subs.map(s => { const p = int(s.progress, 0, 100, 0); return `<li><strong>${h(s.subject || '과목')}</strong><div><b>${h([s.teacher, s.course].filter(Boolean).join(' '))}</b>${s.book ? `<span>교재 ${h(s.book)}</span>` : ''}${s.memo ? `<span>${h(s.memo)}</span>` : ''}</div><p><i class="meter"><i style="width:${p}%"></i></i>${p}%</p></li>`; }).join('') || '<li class="mute">등록된 과목이 없어요.</li>'}</ul>
       ${c.goal || c.worry ? `<div class="grow words">${c.goal ? `<div><h2>겨울방학 목표</h2><p>${h(c.goal)}</p></div>` : ''}${c.worry ? `<div><h2>고민</h2><p>${h(c.worry)}</p></div>` : ''}</div>` : ''}` : empty('아직 작성한 커리큘럼이 없어요.')}</div></section></div>`;
@@ -252,11 +324,11 @@
       grant() { const gs = M.members.flatMap(m => m.recs.filter(r => r.kind === 'grant').map(r => [m, r])).sort((a, b) => b[1].at - a[1].at);
         return `<div class="head"><h2>날개 직접 지급</h2><button class="main" data-act="grant">날개 지급</button></div>${gs.length ? `<div class="rows">${gs.map(([m, r]) => `<div class="row">${pill(m)}<strong>${h(r.reason || '관리자 지급')}</strong><span>${h(dateName(r.date))}, 날개 ${r.wings}개</span><button class="text" data-act="rec-del" data-id="${h(r.path)}">지급 취소</button></div>`).join('')}</div>` : empty('직접 지급한 날개가 없어요.')}`; },
       records() { const rs = M.members.filter(m => !S.aMid || m.id === S.aMid).flatMap(m => m.recs.filter(r => r.kind !== 'grant' && (!S.aDate || r.date === S.aDate)).map(r => [m, r])).sort((a, b) => a[1].date < b[1].date ? 1 : a[1].date > b[1].date ? -1 : b[1].at - a[1].at);
-        return `<h2>날짜별 인증 현황</h2><div class="two filter"><label>날짜<input type="date" id="a-date" data-a="aDate" value="${h(S.aDate)}"></label><label>멤버<select id="a-mid" data-a="aMid"><option value="">전체 멤버</option>${M.members.map(m => `<option value="${h(m.id)}" ${m.id === S.aMid ? 'selected' : ''}>${h(m.name)}</option>`).join('')}</select></label><button class="soft" data-act="a-all">전체 날짜</button></div>
+        return `<div class="head"><h2>날짜별 인증 현황</h2><button class="main" data-act="report" data-id="${S.aMid ? 'logs:' + h(S.aMid) : 'status:'}">이미지·PDF 저장</button></div><div class="two filter"><label>날짜<input type="date" id="a-date" data-a="aDate" value="${h(S.aDate)}"></label><label>멤버<select id="a-mid" data-a="aMid"><option value="">전체 멤버</option>${M.members.map(m => `<option value="${h(m.id)}" ${m.id === S.aMid ? 'selected' : ''}>${h(m.name)}</option>`).join('')}</select></label><button class="soft" data-act="a-all">전체 날짜</button></div>
         ${S.aDate ? `<div class="status">${M.active.map(m => `<span style="${theme(m.hue)}" class="${m.recs.some(r => r.kind !== 'grant' && r.date === S.aDate) ? 'on' : ''}">${h(m.name)}</span>`).join('')}</div><p class="mute">색이 채워진 멤버가 이날 인증한 멤버예요.</p>` : ''}
         ${rs.length ? `<div class="feed">${rs.slice(0, 100).map(([m, r]) => recCard(m, r, 1)).join('')}</div>${rs.length > 100 ? '<p class="mute">최근 100건을 보여 주고 있어요. 날짜나 멤버로 좁혀 보세요.</p>' : ''}` : empty('해당하는 인증 기록이 없어요.')}`; },
       notices: () => `<div class="head"><h2>공지</h2><button class="main" data-act="notice-new">공지 쓰기</button></div><div class="rows">${list('notices', (a, b) => (b.at || 0) - (a.at || 0)).map(n => `<div class="row"><strong>${h(n.title)}</strong><span>${h(dateName(ymd(new Date(Number(n.at) || 0))))}</span><button class="text" data-act="notice-edit" data-id="${h(n.id)}">수정</button><button class="text" data-act="notice-del" data-id="${h(n.id)}">삭제</button></div>`).join('') || empty('등록된 공지가 없어요.')}</div>`,
-      backup: () => `<h2>데이터 백업</h2><div class="cards"><div><h3>전체 백업</h3><p>멤버, 미션, 기록, 커리큘럼을 모두 담은 파일이에요.</p><button class="main" data-act="out-json">백업 파일 저장</button></div><div><h3>인증 기록 표</h3><p>엑셀이나 구글 시트에서 열 수 있어요.</p><button class="soft" data-act="out-csv">CSV로 내보내기</button></div><div><h3>백업 불러오기</h3><p>같은 항목은 백업 파일의 내용으로 바뀌어요.</p><label class="soft file">파일 선택<input type="file" id="in-json" accept=".json,application/json"></label></div></div>`
+      backup: () => `<h2>데이터 백업</h2><div class="cards"><div><h3>이미지와 PDF</h3><p>참여 현황, 달성률 순위, 멤버별 기록, 커리큘럼을 휴대폰에서 바로 보고 공유할 수 있어요.</p><button class="main" data-act="report" data-id="status:">이미지·PDF 저장</button></div><div><h3>전체 백업</h3><p>사이트를 되돌릴 때 쓰는 파일이에요. 휴대폰에서 열어 보는 용도는 아니에요.</p><button class="soft" data-act="out-json">백업 파일 저장</button></div><div><h3>인증 기록 표</h3><p>엑셀이나 구글 시트 앱이 있어야 열려요.</p><button class="soft" data-act="out-csv">CSV로 내보내기</button></div><div><h3>백업 불러오기</h3><p>같은 항목은 백업 파일의 내용으로 바뀌어요.</p><label class="soft file">파일 선택<input type="file" id="in-json" accept=".json,application/json"></label></div></div>`
     };
     return `<section class="band"><div class="in"><h1>관리자</h1><div class="scroll chips tabs">${Object.entries(TABS).map(([k, l]) => `<button data-act="tab" data-id="${k}" aria-pressed="${k === S.tab}">${l}</button>`).join('')}</div><div class="panel">${(body[S.tab] || body.members)()}</div></div></section>`;
   }
@@ -373,6 +445,10 @@
     copy: async t => { try { await navigator.clipboard.writeText(t); toast('복사했어요'); } catch { toast('코드를 길게 눌러 복사해 주세요'); } },
     share: path => share(path), slot: x => pickSlot(x), 'post-copy': () => copyPost(),
     'post-send': () => navigator.share({ text: $('#post-text').value }).catch(e => { if (e.name !== 'AbortError') toast('공유 창을 열지 못했어요. 복사하기를 눌러 주세요'); }),
+    report: id => report(id), 'rep-send': () => sendReport(),
+    'rep-span': k => { rep.span = k; $$('[data-act=rep-span]').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === k)); drawReport(); },
+    'rep-img': () => rep.files.forEach((f, i) => setTimeout(() => download(f.name, f, f.type), i * 400)),
+    'rep-pdf': async () => { try { await download(repName() + '.pdf', await REPORT.pdf(rep.data), 'application/pdf'); } catch { toast('PDF를 만들지 못했어요'); } },
     logout: () => STORE.logout(),
     mission: id => { const x = M.missions.find(m => m.id === id); form(id ? '미션 수정' : '미션 추가', [{ k: 'name', l: '미션 이름', v: x?.name }, { k: 'cat', l: '종류', v: x?.cat || 'daily', opts: Object.entries(CATS).map(([k, [t]]) => [k, t]) }, { k: 'wings', l: '날개 개수', t: 'number', min: 1, max: 20, v: x?.wings ?? 1 }],
       f => f.name.trim() ? save([{ path: 'missions/' + (id || newId()), data: { ...D()['missions/' + id], name: f.name.trim(), cat: f.cat, wings: int(f.wings, 1, 20), order: x?.order ?? Math.max(0, ...M.missions.map(m => m.order || 0)) + 1, active: x?.active ?? true } }], '저장했어요') : false); },
@@ -392,6 +468,7 @@
     if (d.q && t.value) { S.q[d.q] = t.value; S.q.touched = 1; render(true); }
     else if (d.pick) { S.q.touched = 1; S.q.picks = S.q.picks.filter(x => x !== d.pick); if (t.checked) S.q.picks.push(d.pick); render(true); }
     else if (d.a) { S[d.a] = t.value; render(true); }
+    else if (t.id === 'rep-who') { rep.who = t.value; drawReport(); } else if (t.id === 'rep-kind') repKind(t.value);
     else if (t.id === 'in-json' && t.files[0]) { restore(t.files[0]); t.value = ''; } });
   document.addEventListener('submit', async e => { e.preventDefault(); const id = e.target.id;
     if (id === 'qform') saveQuest();
