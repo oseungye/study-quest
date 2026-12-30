@@ -46,7 +46,7 @@ const STORE = { docs: {}, me: null, mode: '', state: 'loading', onchange() {}, a
     let code = '', rev = -1, busy = false;
     try { code = localStorage.getItem('sq-code') || ''; } catch {}
     const rpc = async (fn, args) => {
-      const r = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: cfg.supabaseKey, 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
+      const r = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: cfg.supabaseKey, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }).catch(() => { throw Error(navigator.onLine ? '기록 저장소가 응답하지 않아요. 초대 코드 문제는 아니니 잠시 뒤 다시 열어 주세요' : '인터넷 연결을 확인해 주세요'); });
       const j = await r.json().catch(() => null);
       if (!r.ok) throw Object.assign(Error(j?.message || '서버에 연결하지 못했어요'), { denied: j?.message === '초대 코드를 확인해 주세요' });
       return j;
