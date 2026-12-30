@@ -85,9 +85,61 @@ const STORE = { docs: {}, me: null, mode: '', state: 'loading', onchange() {}, a
     document.addEventListener('visibilitychange', () => document.hidden || pull(false).catch(() => {}));
   }
 
+  /* 이 기기에만 저장. 문서 구조는 그대로 두고 localStorage의 한 칸에 담는다. */
+  const MISSIONS = [['daily1', 'daily', '하루 공부 목표 설정', 1], ['daily2', 'daily', '계획한 공부 분량 달성', 2], ['daily3', 'daily', '오답 정리 및 복습', 1], ['daily4', 'daily', '하루 공부 성찰', 1],
+    ['weekly1', 'weekly', '주간 공부 계획 수립', 2], ['weekly2', 'weekly', '주간 공부 목표 달성', 3], ['weekly3', 'weekly', '누적 복습 진행', 2], ['weekly4', 'weekly', '주간 공부 성찰', 2],
+    ['special1', 'special', '인강 커리큘럼 공유', 3], ['special2', 'special', '인강 한 커리 완강', 5], ['special3', 'special', '교재 한 권 완료', 5], ['special4', 'special', '모의고사 응시 및 분석', 3], ['special5', 'special', '공부법 및 자료 공유', 2], ['special6', 'special', '새로운 공부 습관 실천', 2]];
+  // 파일이나 예전 저장소에서 멤버 한 명의 기록만 골라, 이 기기의 주인(me) 기록 모양으로 바꾼다.
+  function pickMember(docs, mid) {
+    const m = docs['members/' + mid]; if (!m) return null;
+    const keys = [mid, m.uid].filter(Boolean), pf = keys.map(k => docs['profiles/' + k]).find(p => p && (p.at || 0) > (m.nameAt || 0)), out = {};
+    out['members/me'] = { name: pf?.name || m.name, hue: pf?.hue ?? m.hue ?? 258, order: 1, active: true };
+    for (const [p, d] of Object.entries(docs)) {
+      const s = p.split('/');
+      if (s[0] === 'missions') out[p] = d;
+      else if (s[0] === 'logs' && keys.includes(s[1])) out[`logs/me/items/${s[3]}`] = { ...d, mid: 'me' };
+      else if (s[0] === 'adminlogs' && d.mid === mid) out[p] = { ...d, mid: 'me' };
+      else if (s[0] === 'curr' && keys.includes(s[1])) out['curr/me'] = d;
+    }
+    return out;
+  }
+  async function local(cfg) {
+    STORE.mode = 'local';
+    const KEY = 'sq-data', get = k => { try { return localStorage.getItem(k); } catch { return null; } };
+    const load = () => { try { return JSON.parse(get(KEY))?.docs || {}; } catch { return {}; } };
+    const keep = docs => { try { localStorage.setItem(KEY, JSON.stringify({ docs })); } catch { throw Error('이 브라우저에 저장하지 못했어요. 시크릿 모드가 아닌지, 저장 공간이 있는지 확인해 주세요'); } };
+    const show = docs => { STORE.docs = docs; const ready = !!docs['members/me']; STORE.me = ready ? { key: 'me', mid: 'me', admin: true } : null; STORE.state = ready ? 'live' : 'login'; STORE.onchange(); };
+    // 다른 탭에서 저장한 내용을 덮어쓰지 않도록, 쓸 때마다 저장된 최신 내용 위에 바꾼 부분만 얹는다.
+    STORE.write = async ops => { const docs = load(); for (const o of ops) if (o.data) docs[o.path] = o.data; else delete docs[o.path]; keep(docs); STORE.docs = docs; };
+    STORE.begin = name => { const docs = load(); docs['members/me'] = { name, hue: 258, order: 1, active: true }; MISSIONS.forEach(([id, cat, n, wings], i) => docs['missions/' + id] ||= { cat, name: n, wings, order: i + 1, active: true }); keep(docs); show(docs); navigator.storage?.persist?.(); };
+    // 가져온 기록은 지금 기록에 합친다. 이미 정한 닉네임은 지키고, 커리큘럼은 더 최근에 쓴 것을 남긴다.
+    STORE.adopt = (from, mid) => {
+      const add = pickMember(from, mid); if (!add) return null;
+      const docs = load(), first = !docs['members/me']; let n = 0;
+      for (const [p, d] of Object.entries(add)) {
+        const has = docs[p];
+        if (has && (p.startsWith('members/') || p.startsWith('missions/') || (p === 'curr/me' && (has.at || 0) >= (d.at || 0)))) continue;
+        if (!has && /^(logs|adminlogs)\//.test(p)) n++;
+        if (!has || p === 'curr/me') docs[p] = d;
+      }
+      keep(docs); show(docs); if (first) navigator.storage?.persist?.(); return n;
+    };
+    addEventListener('storage', e => { if (e.key === KEY) show(load()); });
+    show(load());
+    // 예전 저장소가 살아 있으면, 이 기기에 남은 초대 코드로 내 기록을 한 번만 조용히 가져온다.
+    const code = get('sq-code');
+    if (!code || get('sq-moved') || !cfg.supabaseUrl) return;
+    try {
+      const r = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/sq_pull`, { method: 'POST', headers: { apikey: cfg.supabaseKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_code: code, p_rev: -1 }) });
+      if (!r.ok) return;
+      const j = await r.json(); if (!j.docs) return;
+      if (STORE.adopt(j.docs, j.me.mid) != null) { localStorage.setItem('sq-moved', '1'); STORE.onmoved?.(); }
+    } catch {}
+  }
+
   STORE.start = () => {
     const cfg = window.SQ_CONFIG || {};
-    const run = cfg.supabaseUrl ? supabase(cfg) : window.claude?.use ? artifact() : Promise.reject();
+    const run = cfg.local ? local(cfg) : cfg.supabaseUrl ? supabase(cfg) : window.claude?.use ? artifact() : Promise.reject();
     run.catch(() => setState('nodb'));
   };
 }
