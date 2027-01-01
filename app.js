@@ -340,7 +340,16 @@
   const lastBackup = () => { try { return Number(localStorage.getItem('sq-backup')) || 0; } catch { return 0; } };
   const pickFile = l => `<label class="soft file">${l}<input type="file" id="in-json"></label>`;
   const outside = () => `<a class="main go-out" href="kakaotalk://web/openExternal?url=${encodeURIComponent(location.origin + location.pathname + (/^#give=/.test(location.hash) ? location.hash : ''))}">다른 브라우저로 열기</a>`;
+  // 새 주소(config.js의 home)가 정해지면, 예전 주소에서는 기록을 새 주소로 옮기게 안내한다.
+  const HOME = window.SQ_CONFIG?.home, away = HOME && /\.github\.io$/.test(location.hostname) && !HOME.startsWith(location.origin);
+  async function moveLink() {
+    const docs = Object.fromEntries(Object.entries(D()).filter(([p]) => !p.startsWith('claims/')));
+    const buf = new Uint8Array(await new Response(new Blob([JSON.stringify({ app: 'study-quest', docs })]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+    let s = ''; for (let i = 0; i < buf.length; i += 8192) s += String.fromCharCode(...buf.subarray(i, i + 8192));
+    return HOME + '#give=' + btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
   function keepNote() {
+    if (away) return `<section class="band notice"><div class="in"><h2>새 주소</h2><p>STUDY QUEST 주소가 바뀌었어요. 지금 기록을 새 주소로 옮겨 주세요.</p><button class="main" data-act="move">기록 옮기기</button></div></section>`;
     const recs = mine()?.recs.length || 0, at = lastBackup(), old = Date.now() - at > 7 * 864e5;
     if (KAKAO) return `<section class="band notice"><div class="in"><h2>안내</h2><p>카톡 안에서 쓴 기록은 다른 브라우저에서 안 보여요.</p>${outside()}</div></section>`;
     return recs && old ? `<section class="band notice"><div class="in"><h2>백업</h2><p>기록이 이 기기에만 있어요. ${at ? '백업한 지 일주일이 지났어요.' : '백업 파일을 만들어 두세요.'}</p><button class="soft" data-act="out-json">백업하기</button></div></section>` : '';
@@ -487,6 +496,10 @@
     'rep-span': k => { rep.span = k; $$('[data-act=rep-span]').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === k)); drawReport(); },
     'rep-img': () => rep.files.forEach((f, i) => setTimeout(() => download(f.name, f, f.type), i * 400)),
     'rep-pdf': async () => { try { await download(repName() + '.pdf', await REPORT.pdf(rep.data), 'application/pdf'); } catch { toast('PDF를 만들지 못했어요'); } },
+    move: async () => {
+      let link; try { link = await moveLink(); } catch { return toast('이 브라우저에서는 옮길 수 없어요. 설정에서 백업한 뒤 새 주소에서 불러와 주세요'); }
+      open(`<div class="post"><h2>기록 옮기기</h2><p>새 주소에서 '저장하기'를 누르면 끝나요.</p><p class="mute">새 주소를 홈 화면에 설치했다면 링크를 복사해서, 설치한 앱의 '링크 붙여 넣기'에 넣어 주세요.</p><div class="submit"><button class="soft" data-act="copy" data-id="${h(link)}">링크 복사</button><a class="main" href="${h(link)}">새 주소로 가기</a></div></div>`);
+    },
     give: () => form('기록 링크 붙여 넣기', [{ k: 'link', l: '받은 링크', v: '' }], async f => { if (!await openGift(f.link)) toast('기록 링크가 아니에요'); return false; }, '확인'),
     logout: () => STORE.logout(),
     mission: id => { const x = M.missions.find(m => m.id === id); form(id ? '미션 수정' : '미션 추가', [{ k: 'name', l: '미션 이름', v: x?.name }, { k: 'cat', l: '종류', v: x?.cat || 'daily', opts: Object.entries(CATS).map(([k, [t]]) => [k, t]) }, { k: 'wings', l: '날개 개수', t: 'number', min: 1, max: 20, v: x?.wings ?? 1 }],
@@ -528,7 +541,7 @@
 
   STORE.onchange = () => render();
   STORE.onmoved = () => { render(true); toast('예전 기록을 이 기기로 가져왔어요'); };
-  const start = saved => { const v = location.hash.slice(1); if (saved?.S) { const { q, c, view, book, page, cur, tab } = saved.S; Object.assign(S, { q, c, view, book, page, cur, tab }); } if (VIEWS[v]) S.view = v; render(true); STORE.start(); openGift(location.hash); };
+  const start = saved => { const v = location.hash.slice(1); if (saved?.S) { const { q, c, view, book, page, cur, tab } = saved.S; Object.assign(S, { q, c, view, book, page, cur, tab }); } if (VIEWS[v]) S.view = v; render(true); STORE.start(); if (away && STORE.state === 'login') return location.replace(HOME + location.hash); openGift(location.hash); };
   const hot = window.claude?.hot; hot?.snapshot?.(() => ({ S: JSON.parse(JSON.stringify(S)) }));
   hot?.ready ? hot.ready(start) : start(hot?.data);
 }
